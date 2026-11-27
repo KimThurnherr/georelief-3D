@@ -1,0 +1,6 @@
+cache/
+output/
+.venv/
+__pycache__/
+*.stl
+*.3mf
