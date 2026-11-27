@@ -14,6 +14,10 @@ Druckbare 3D-Reliefs von Orten in der Schweiz, mit Gelände, Gebäuden, Strassen
 | `<name>_marker.stl` | Nur das markierte Gebäude. Es passt genau in die Lücke im Relief. |
 | `<name>_preview.png` | Schattierte Draufsicht zur Kontrolle vor dem Druck. Der Marker ist grün eingefärbt. |
 
+## Mit einer KI erstellen lassen
+
+Wer lieber Claude, ChatGPT oder Copilot fragt: In [docs/KI-ANLEITUNG.md](docs/KI-ANLEITUNG.md) stehen fertige Prompts zum Kopieren und welche KI was selbst erledigen kann.
+
 ## Installation
 
 Du brauchst Python 3.10 oder neuer ([python.org](https://www.python.org/downloads/)). Unter Windows bei der Installation "Add Python to PATH" anhaken.
