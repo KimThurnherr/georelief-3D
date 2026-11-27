@@ -202,8 +202,11 @@ def parse_buildings(zip_files: list[Path], x0, y0, x1, y1):
     return out
 
 
-def fetch_roads(x0, y0, x1, y1):
-    """Strassen und Wege aus den swisstopo-Vektorkacheln (Zoom 14) in LV95."""
+def fetch_vector(x0, y0, x1, y1):
+    """Strassen, Gewässer und Bachläufe aus den swisstopo-Vektorkacheln (Zoom 14) in LV95.
+
+    Liefert {"roads": [(klasse, linie)], "water": [polygon-ringe], "streams": [linie]}.
+    """
     import mapbox_vector_tile as mvt
     from pyproj import Transformer
     to_lv95 = Transformer.from_crs(4326, 2056, always_xy=True)
@@ -217,7 +220,7 @@ def fetch_roads(x0, y0, x1, y1):
 
     tx0, ty1 = tile(lo0, la0)
     tx1, ty0 = tile(lo1, la1)
-    feats = []
+    out = {"roads": [], "water": [], "streams": []}
     for tx in range(tx0, tx1 + 1):
         for ty in range(ty0, ty1 + 1):
             try:
@@ -225,31 +228,31 @@ def fetch_roads(x0, y0, x1, y1):
             except Exception as ex:          # fehlende Kachel ist kein Abbruchgrund
                 log(f"  Vektorkachel {tx}/{ty} übersprungen: {ex}")
                 continue
-            if "transportation" not in d:
-                continue
-            L = d["transportation"]
-            ext = L["extent"]
 
-            def conv(c, tx=tx, ty=ty, ext=ext):
+            def conv(c, tx=tx, ty=ty, ext=4096):
                 lon = (tx + c[0] / ext) / n * 360 - 180
                 yy = ty + 1 - c[1] / ext
                 lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * yy / n))))
                 return to_lv95.transform(lon, lat)
 
-            for f in L["features"]:
-                p, g = f["properties"], f["geometry"]
-                if p.get("brunnel") == "tunnel" or p.get("class") in ROAD_SKIP:
-                    continue
-                if g["type"] == "LineString":
-                    lines = [g["coordinates"]]
-                elif g["type"] == "MultiLineString":
-                    lines = g["coordinates"]
-                else:
-                    continue
-                for ln in lines:
-                    if len(ln) >= 2:
-                        feats.append((p.get("class"), [conv(c) for c in ln]))
-    return feats
+            for lname, layer in d.items():
+                ext = layer.get("extent", 4096)
+                cv = (lambda c, f=conv, e=ext: f(c, ext=e))
+                for f in layer["features"]:
+                    p, g = f["properties"], f["geometry"]
+                    if p.get("brunnel") == "tunnel":
+                        continue
+                    t, co = g["type"], g["coordinates"]
+                    if lname == "transportation" and p.get("class") not in ROAD_SKIP:
+                        lines = [co] if t == "LineString" else co if t == "MultiLineString" else []
+                        out["roads"] += [(p.get("class"), [cv(c) for c in ln]) for ln in lines if len(ln) >= 2]
+                    elif lname == "water" and t in ("Polygon", "MultiPolygon"):
+                        polys = [co] if t == "Polygon" else co
+                        out["water"] += [[[cv(c) for c in ring] for ring in poly] for poly in polys]
+                    elif lname == "waterway" and p.get("class") in ("stream", "river", "canal"):
+                        lines = [co] if t == "LineString" else co if t == "MultiLineString" else []
+                        out["streams"] += [[cv(c) for c in ln] for ln in lines if len(ln) >= 2]
+    return out
 
 
 # --------------------------------------------------------------------------- Geometrie
@@ -350,6 +353,81 @@ def heightfield_solid(H, size_mm, target_tris):
     solid = trimesh.Trimesh(V, np.vstack([t.faces, walls, pb[bf]]), process=True)
     trimesh.repair.fix_normals(solid)
     return solid
+
+
+def _fill_pinches(q):
+    """Maskenstellen, die sich nur über eine Ecke berühren, auffüllen (sonst nicht-mannigfaltig)."""
+    for _ in range(50):
+        a, b, c, d = q[:-1, :-1], q[:-1, 1:], q[1:, :-1], q[1:, 1:]
+        p1 = a & d & ~b & ~c
+        p2 = b & c & ~a & ~d
+        if not (p1.any() or p2.any()):
+            break
+        q[:-1, 1:] |= p1
+        q[1:, :-1] |= p1
+        q[:-1, :-1] |= p2
+        q[1:, 1:] |= p2
+    return q
+
+
+def masked_part(Ztop, Zbot, mask, size_mm, target_tris):
+    """Teil-Körper über einer Maske: Oberseite Ztop, Unterseite Zbot (beides Raster in mm).
+
+    Für den Mehrfarbendruck: jedes Teil liegt auf dem Gelände und ist für sich geschlossen.
+    Nur die Oberseite wird vereinfacht (Rand bleibt erhalten); die Unterseite übernimmt deren
+    Dreiecke, die Seitenwände verbinden die Ränder. So ist das Teil immer wasserdicht.
+    """
+    import pyfqmr
+    import trimesh
+    from scipy import ndimage as ndi
+    from trimesh.grouping import group_rows
+
+    n = mask.shape[0]
+    quad = _fill_pinches((mask[:-1, :-1] & mask[:-1, 1:] & mask[1:, :-1] & mask[1:, 1:]).copy())
+    if not quad.any():
+        return None
+    rr, cc = np.nonzero(quad)
+    i = rr * n + cc
+    F = np.vstack([np.column_stack([i, i + n, i + 1]), np.column_stack([i + 1, i + n, i + n + 1])])
+    used, F = np.unique(F, return_inverse=True)
+    F = F.reshape(-1, 3)
+    r, c = np.divmod(used, n)
+    step = size_mm / (n - 1)
+    V = np.column_stack([c * step, size_mm - r * step, Ztop[r, c]])
+
+    if len(F) > target_tris:
+        s = pyfqmr.Simplify()
+        s.setMesh(V, F)
+        s.simplify_mesh(target_count=target_tris, aggressiveness=5, preserve_border=True, verbose=0)
+        V, F, _ = s.getMesh()
+    t = trimesh.Trimesh(V, F, process=True)
+    for _ in range(30):                       # beim Vereinfachen umgeklappte Stellen entfernen
+        u, inv, cnt = np.unique(t.edges_sorted, axis=0, return_inverse=True, return_counts=True)
+        bad = (cnt > 2)[inv].reshape(-1, 3).any(axis=1)
+        fs = np.sort(t.faces, axis=1)
+        _, finv, fcnt = np.unique(fs, axis=0, return_inverse=True, return_counts=True)
+        bad |= fcnt[finv.ravel()] > 1
+        # Randpunkte, durch die zwei Randschleifen laufen (sonst doppelte Seitenwand-Kante)
+        bnd = u[cnt == 1].ravel()
+        pinch = np.nonzero(np.bincount(bnd, minlength=len(t.vertices)) > 2)[0]
+        if len(pinch):
+            bad |= np.isin(t.faces, pinch).any(axis=1)
+        if not bad.any():
+            break
+        t.update_faces(~bad)
+        t.remove_unreferenced_vertices()
+
+    V = t.vertices
+    m = len(V)
+    zb = ndi.map_coordinates(Zbot, [(size_mm - V[:, 1]) / step, V[:, 0] / step], order=1, mode="nearest")
+    B = V.copy()
+    B[:, 2] = np.minimum(zb, V[:, 2] - 0.2)     # mindestens 0.2 mm dick
+    be = t.edges[group_rows(t.edges_sorted, require_count=1)]
+    walls = np.vstack([np.column_stack([be[:, 1], be[:, 0], be[:, 0] + m]),
+                       np.column_stack([be[:, 1], be[:, 0] + m, be[:, 1] + m])])
+    out = trimesh.Trimesh(np.vstack([V, B]), np.vstack([t.faces, t.faces[:, ::-1] + m, walls]), process=False)
+    trimesh.repair.fix_normals(out)
+    return out
 
 
 def marker_solid(polys, mxy, z_of, base_z):
@@ -509,16 +587,30 @@ def build(args):
     hb = np.where(bmask, np.maximum(np.clip(roof - dtm, 0, None), 2.5), 0)
     Bz = T + hb * S * args.building_scale
 
-    # ---- Strassen
+    # ---- Strassen und Gewässer (swisstopo-Vektordaten)
     road = np.zeros((n, n), bool)
-    if not args.no_roads:
-        log("Hole Strassen (swisstopo-Vektordaten) ...")
+    water = np.zeros((n, n), bool)
+    want_water = args.split and not args.no_water
+    if not args.no_roads or want_water:
+        log("Hole Strassen und Gewässer (swisstopo-Vektordaten) ...")
         from affine import Affine
         from rasterio.features import rasterize
-        from shapely.geometry import LineString
-        shapes = [(LineString(ln).buffer(ROAD_WIDTH.get(cls, 3) / 2), 1) for cls, ln in fetch_roads(x0, y0, x1, y1)]
-        if shapes:
-            road = rasterize(shapes, out_shape=(n, n), transform=Affine(res, 0, x0, 0, -res, y1), fill=0).astype(bool)
+        from shapely.geometry import LineString, Polygon
+        vec = fetch_vector(x0, y0, x1, y1)
+        aff = Affine(res, 0, x0, 0, -res, y1)
+        if not args.no_roads:
+            shapes = [(LineString(ln).buffer(ROAD_WIDTH.get(cls, 3) / 2), 1) for cls, ln in vec["roads"]]
+            if shapes:
+                road = rasterize(shapes, out_shape=(n, n), transform=aff, fill=0).astype(bool)
+        if want_water:
+            shapes = []
+            for rings in vec["water"]:
+                poly = Polygon(rings[0], rings[1:]).buffer(0)
+                if not poly.is_empty:
+                    shapes.append((poly, 1))
+            shapes += [(LineString(ln).buffer(1.5), 1) for ln in vec["streams"]]
+            if shapes:
+                water = rasterize(shapes, out_shape=(n, n), transform=aff, fill=0).astype(bool)
 
     # ---- Bäume aus Oberflächenmodell minus Geländemodell
     Tz = np.zeros((n, n))
@@ -544,18 +636,48 @@ def build(args):
             np.maximum(Tz[r0:r1 + 1, c0:c1 + 1], zz, out=Tz[r0:r1 + 1, c0:c1 + 1])
         log(f"  {len(tops)} Baumkronen")
 
-    # ---- zusammensetzen
-    H = np.where(road & ~bmask, T + args.road_mm, T)
-    H = np.maximum(H, np.where(bmask & ~marker_mask, Bz, 0))
-    H = np.maximum(H, np.where(~bmask, Tz, 0))
-    H = np.where(marker_mask, T, H)                 # Lücke für den separaten Marker
-
-    log("Erzeuge STL ...")
-    main = heightfield_solid(H, args.model_mm, args.triangles)
-    relief_path = out_dir / f"{name}_relief.stl"
-    main.export(relief_path)
-    log(f"  {relief_path}  ({len(main.faces):,} Dreiecke, Höhe {main.bounds[1][2]:.1f} mm, "
-        f"geschlossen: {'ja' if main.is_watertight else 'NEIN'})")
+    parts_preview = None
+    if not args.split:
+        # ---- ein einziger Körper
+        H = np.where(road & ~bmask, T + args.road_mm, T)
+        H = np.maximum(H, np.where(bmask & ~marker_mask, Bz, 0))
+        H = np.maximum(H, np.where(~bmask, Tz, 0))
+        H = np.where(marker_mask, T, H)             # Lücke für den separaten Marker
+        log("Erzeuge STL ...")
+        main = heightfield_solid(H, args.model_mm, args.triangles)
+        relief_path = out_dir / f"{name}_relief.stl"
+        main.export(relief_path)
+        log(f"  {relief_path}  ({len(main.faces):,} Dreiecke, Höhe {main.bounds[1][2]:.1f} mm, "
+            f"geschlossen: {'ja' if main.is_watertight else 'NEIN'})")
+    else:
+        # ---- getrennte Teile für den Mehrfarbendruck (Vorrang: Marker > Gebäude > Bäume > Strassen > Wasser)
+        WATER_DEPTH = 0.4
+        m_bld = bmask & ~marker_mask
+        m_tree = (Tz > T + 0.15) & ~bmask
+        m_road = road & ~bmask & ~m_tree
+        m_water = water & ~bmask & ~m_tree & ~m_road
+        Hterr = T - WATER_DEPTH * m_water                 # Mulde für das Wasser
+        H = np.where(m_bld, Bz, np.where(m_tree, Tz, np.where(m_road, T + max(args.road_mm, 0.3), T)))
+        parts_preview = (m_bld, m_tree, m_road, m_water)
+        log("Erzeuge STL (getrennte Teile) ...")
+        terr = heightfield_solid(Hterr, args.model_mm, args.triangles)
+        tp = out_dir / f"{name}_terrain.stl"
+        terr.export(tp)
+        log(f"  {tp}  ({len(terr.faces):,} Dreiecke, geschlossen: {'ja' if terr.is_watertight else 'NEIN'})")
+        budget = max(50_000, args.triangles // 10)   # Oberseite je Teil
+        specs = [("buildings", m_bld, Bz, T - 0.05),
+                 ("trees", m_tree, Tz, T - 0.05),
+                 ("roads", m_road, T + max(args.road_mm, 0.3), T - 0.05),
+                 ("water", m_water, T, T - WATER_DEPTH - 0.05)]
+        for label, msk, ztop, zbot in specs:
+            if not msk.any():
+                continue
+            part = masked_part(ztop, zbot, msk, args.model_mm, budget)
+            if part is None:
+                continue
+            pp = out_dir / f"{name}_{label}.stl"
+            part.export(pp)
+            log(f"  {pp}  ({len(part.faces):,} Dreiecke, geschlossen: {'ja' if part.is_watertight else 'NEIN'})")
 
     if marker_polys is not None:
         zg = min(p[2] for _, pts in marker_polys for p in pts)
@@ -578,7 +700,13 @@ def build(args):
         px = args.model_mm / (n - 1)
         sh = LightSource(azdeg=315, altdeg=35).hillshade(H, vert_exag=1, dx=px, dy=px)
         rgb = np.dstack([sh] * 3) * np.array([0.96, 0.95, 0.92])
-        rgb[marker_mask] = [0.2, 0.7, 0.3]
+        if parts_preview is not None:              # Farben wie im Mehrfarbendruck
+            for msk, col in zip(parts_preview, ([0.62, 0.62, 0.64], [0.30, 0.58, 0.28],
+                                                [0.35, 0.35, 0.37], [0.30, 0.55, 0.85])):
+                rgb[msk] = sh[msk, None] * np.array(col) * 1.15
+            rgb[marker_mask] = [0.85, 0.2, 0.2]
+        else:
+            rgb[marker_mask] = [0.2, 0.7, 0.3]
         step = max(1, n // 1000)
         pv = out_dir / f"{name}_preview.png"
         plt.imsave(pv, np.clip(rgb[::step, ::step], 0, 1))
@@ -603,6 +731,9 @@ def main(argv=None):
     ap.add_argument("--no-roads", action="store_true", help="keine Strassen")
     ap.add_argument("--no-marker", action="store_true", help="kein separater Marker")
     ap.add_argument("--marker-egid", help="Gebäude für den Marker per EGID wählen")
+    ap.add_argument("--split", action="store_true",
+                    help="Mehrfarbendruck: Gelände, Gebäude, Bäume, Strassen und Gewässer als eigene STL")
+    ap.add_argument("--no-water", action="store_true", help="bei --split keine Gewässer")
     ap.add_argument("--triangles", type=int, default=1_600_000, help="Dreiecke der Reliefoberfläche (Standard 1.6 Mio.)")
     ap.add_argument("--name", help="Dateiname-Präfix (Standard georelief)")
     ap.add_argument("--out", default="output", help="Ausgabeordner (Standard output)")

@@ -14,6 +14,8 @@ Du bekommst drei Dateien:
 | `..._marker.stl` | Nur das markierte Haus. Es passt genau in die Lücke im Relief. |
 | `..._preview.png` | Eine Draufsicht zur Kontrolle vor dem Druck. |
 
+Für den Mehrfarbendruck gibt es statt der einen Platte je eine Datei für Gelände, Gebäude, Bäume, Strassen und Gewässer. So werden zum Beispiel Wälder grün, Gebäude grau und Seen blau.
+
 Alle Daten sind offene Geodaten von swisstopo und kostenlos. Deshalb funktioniert es nur für Orte in der Schweiz. Das fertige Werkzeug liegt in diesem Repo, ein Beispielbild steht im [README](../README.md).
 
 ## Welche KI kann was
@@ -46,6 +48,8 @@ Meine Angaben:
 - Modellgrösse: [220] mm
 - Geländeüberhöhung: [1.0] (in den Bergen eher 0.5)
 - Marker: das Gebäude an meiner Adresse, als eigene STL für den Mehrfarbendruck
+- Mehrfarbig: [ja/nein] (ja = Option --split: Gelände, Gebäude, Bäume, Strassen und
+  Gewässer je als eigene STL)
 - Mein Betriebssystem: [Windows / macOS / Linux]
 
 Vorgehen:
@@ -106,6 +110,11 @@ Ablauf:
   Seitenwände und Boden anfügen. Beide STL müssen wasserdicht sein: prüfen.
 - Ausgabe: relief.stl, marker.stl und ein schattiertes Vorschaubild mit
   grün eingefärbtem Marker. Zeig mir das Vorschaubild.
+- Falls ich Mehrfarbendruck will: statt einem relief.stl je eine STL für Gelände,
+  Gebäude, Bäume, Strassen und Gewässer (Gewässer aus dem Vektor-Layer "water"
+  plus Bäche aus "waterway"). Jedes Teil liegt auf dem Gelände auf und ist für sich
+  wasserdicht; im Gelände unter dem Wasser eine 0.4 mm tiefe Mulde. Vorrang bei
+  Überschneidungen: Marker vor Gebäuden vor Bäumen vor Strassen vor Wasser.
 
 Quellenangabe im Ergebnis: © swisstopo.
 ```
@@ -124,16 +133,17 @@ Nach dem ersten Ergebnis reicht ein kurzer Satz an die KI. In der rechten Spalte
 | Flache Strassen | "Strassen bitte nicht erhaben." | `--road-mm 0` |
 | Kleinere Datei | "Mach die STL kleiner." | `--triangles 800000` |
 | Ort per Koordinaten | "Nimm diese Koordinaten: 46.9466, 7.4440." | `--wgs84 46.9466 7.4440` |
+| Mehrfarbig: Wald grün, Gebäude grau, Wasser blau | "Gib mir Gelände, Gebäude, Bäume, Strassen und Gewässer als getrennte STL für den Mehrfarbendruck." | `--split` |
 
 Die EGID eines Gebäudes findest du auf [map.geo.admin.ch](https://map.geo.admin.ch): Ebene "Gebäude- und Wohnungsregister" einblenden und auf das Gebäude klicken. Koordinaten bekommst du in Google Maps mit einem Rechtsklick auf die Karte.
 
 ## Drucken
 
-Relief und Marker werden als ein Objekt mit zwei Teilen geladen. So sitzt der Marker an der richtigen Stelle und bekommt eine eigene Farbe.
+Alle Dateien werden als ein Objekt mit mehreren Teilen geladen. So sitzt jedes Teil an der richtigen Stelle und bekommt seine eigene Farbe.
 
-1. Beide STL-Dateien **gleichzeitig** in den Slicer ziehen, zum Beispiel Bambu Studio, OrcaSlicer oder PrusaSlicer.
+1. Alle STL-Dateien **gleichzeitig** in den Slicer ziehen, zum Beispiel Bambu Studio, OrcaSlicer oder PrusaSlicer.
 2. Auf die Frage, ob sie als ein Objekt mit mehreren Teilen geladen werden sollen, mit **Ja** antworten.
-3. Dem Marker in der Objektliste ein anderes Filament zuweisen.
+3. Jedem Teil in der Objektliste ein Filament zuweisen: dem Marker eine Akzentfarbe, beim Mehrfarbendruck zum Beispiel Gelände weiss, Gebäude grau, Bäume grün, Strassen dunkelgrau, Wasser blau.
 4. Empfehlung: Schichthöhe 0.12 bis 0.16 mm, für das Relief ein weisses oder hellgraues Filament.
 
 Mit 220 mm passt die Platte auf Druckbetten ab 220 × 220 mm. Im Flachland wird sie etwa 15 bis 35 mm hoch, in den Bergen ohne Stauchung auch 75 mm.

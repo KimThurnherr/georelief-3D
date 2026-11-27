@@ -14,6 +14,8 @@ Druckbare 3D-Reliefs von Orten in der Schweiz, mit Gelände, Gebäuden, Strassen
 | `<name>_marker.stl` | Nur das markierte Gebäude. Es passt genau in die Lücke im Relief. |
 | `<name>_preview.png` | Schattierte Draufsicht zur Kontrolle vor dem Druck. Der Marker ist grün eingefärbt. |
 
+Mit der Option `--split` gibt es statt der einen Relief-Datei je eine Datei für Gelände, Gebäude, Bäume, Strassen und Gewässer. So lässt sich alles in eigenen Farben drucken (siehe [Mehrfarbendruck](#mehrfarbendruck---split)).
+
 ## Mit einer KI erstellen lassen
 
 Wer lieber Claude, ChatGPT oder Copilot fragt: In [docs/KI-ANLEITUNG.md](docs/KI-ANLEITUNG.md) stehen fertige Prompts zum Kopieren und welche KI was selbst erledigen kann.
@@ -73,7 +75,29 @@ python georelief.py --address "..." --size-km 2 --model-mm 250
 
 # Ohne Bäume und ohne Marker
 python georelief.py --address "..." --no-trees --no-marker
+
+# Mehrfarbendruck: jede Ebene als eigene STL
+python georelief.py --address "..." --split
 ```
+
+### Mehrfarbendruck (`--split`)
+
+Mit `--split` entsteht pro Ebene eine eigene STL-Datei. Im Slicer bekommt dann jede Ebene ihre eigene Farbe. Alle Teile passen genau aufeinander:
+
+| Datei | Inhalt | Farbvorschlag |
+|---|---|---|
+| `<name>_terrain.stl` | Platte und Gelände, mit einer 0.4 mm tiefen Mulde für das Wasser | weiss oder beige |
+| `<name>_buildings.stl` | alle Gebäude | grau |
+| `<name>_trees.stl` | Bäume und Wald | grün |
+| `<name>_roads.stl` | Strassen, Wege und Bahnlinien | dunkelgrau |
+| `<name>_water.stl` | Seen, Flüsse und Bäche aus den swisstopo-Vektordaten | blau |
+| `<name>_marker.stl` | das markierte Gebäude | Akzentfarbe, z.B. rot |
+
+Fehlt eine Ebene im Ausschnitt, zum Beispiel ohne Gewässer, wird die Datei nicht erzeugt. Mit `--no-water` lässt du die Gewässer weg. Die Vorschau ist bei `--split` in diesen Farben eingefärbt.
+
+![Beispiel Mehrfarbendruck: Bern mit Aare, Gebäuden, Bäumen und Strassen in eigenen Farben](docs/beispiel-bern-mehrfarbig.jpg)
+
+Ohne `--split` sind Gelände, Gebäude, Bäume und Strassen ein einziger Körper. Das ist ideal für einfarbige Drucke wie auf dem Titelbild.
 
 ### Alle Optionen
 
@@ -93,6 +117,8 @@ python georelief.py --address "..." --no-trees --no-marker
 | `--no-roads` | – | Keine Strassen |
 | `--no-marker` | – | Kein separater Marker |
 | `--marker-egid` | – | Anderes Gebäude als Marker, angegeben mit seiner eidgenössischen Gebäudenummer (EGID) |
+| `--split` | – | Mehrfarbendruck: Gelände, Gebäude, Bäume, Strassen und Gewässer je als eigene STL |
+| `--no-water` | – | Bei `--split` keine Gewässer |
 | `--triangles` | 1600000 | Anzahl Dreiecke der Oberfläche. Weniger ergibt eine kleinere Datei mit weniger Details. |
 | `--name` | georelief | Präfix der Dateinamen |
 | `--out` | output | Ausgabeordner |
@@ -102,8 +128,8 @@ Die EGID eines Gebäudes findest du auf [map.geo.admin.ch](https://map.geo.admin
 
 ## Drucken (Beispiel Bambu Studio)
 
-1. Beide STL-Dateien **gleichzeitig** importieren. Auf die Frage, ob sie als ein Objekt mit mehreren Teilen geladen werden sollen, mit **Ja** antworten. So bleibt der Marker an der richtigen Stelle.
-2. Dem Marker in der Objektliste ein anderes Filament zuweisen.
+1. Alle STL-Dateien **gleichzeitig** importieren. Auf die Frage, ob sie als ein Objekt mit mehreren Teilen geladen werden sollen, mit **Ja** antworten. So bleiben alle Teile an der richtigen Stelle.
+2. Jedem Teil in der Objektliste das passende Filament zuweisen, also dem Marker und bei `--split` auch Gebäuden, Bäumen, Strassen und Wasser.
 3. Empfehlung: Schichthöhe 0.12 bis 0.16 mm, für das Relief ein weisses oder hellgraues Filament.
 
 Die Platte passt mit 220 mm auf übliche Druckbetten ab 220 × 220 mm. Andere Slicer wie PrusaSlicer und OrcaSlicer funktionieren gleich. Dort heisst die Funktion "als Teile laden" oder "Load as single object".
@@ -114,9 +140,9 @@ Die Platte passt mit 220 mm auf übliche Druckbetten ab 220 × 220 mm. Andere Sl
 2. **Gelände:** Das Programm lädt für den Ausschnitt die Kacheln von swissALTI3D, dem Geländemodell mit 0.5 m Auflösung.
 3. **Gebäude:** Aus swissBUILDINGS3D 3.0 (CityGML) werden die Dachflächen aller Gebäude im Ausschnitt in ein Höhenraster übertragen.
 4. **Bäume:** swissSURFACE3D (Oberfläche mit Vegetation) minus Geländemodell ergibt die Vegetationshöhe. Daraus werden Kronenspitzen erkannt und als runde Kuppen dargestellt.
-5. **Strassen:** Strassen und Wege kommen aus den swisstopo-Vektordaten und werden leicht erhaben eingeprägt. Tunnels und Seilbahnen werden weggelassen.
+5. **Strassen und Gewässer:** Strassen, Wege, Seen und Flüsse kommen aus den swisstopo-Vektordaten. Strassen werden leicht erhaben dargestellt. Tunnels und Seilbahnen werden weggelassen. Gewässer gibt es nur bei `--split`, als eigenes Teil in einer flachen Mulde.
 6. **Marker:** Über das Gebäude- und Wohnungsregister (GWR) wird die EGID am Adresspunkt ermittelt. Das zugehörige 3D-Gebäude wird aus dem Relief ausgespart und als eigener Körper erzeugt.
-7. **STL:** Aus dem Höhenraster entsteht eine vereinfachte Dreiecksoberfläche mit Seitenwänden und Boden. Sie ist ein geschlossener, druckbarer Körper.
+7. **STL:** Aus dem Höhenraster entsteht eine vereinfachte Dreiecksoberfläche mit Seitenwänden und Boden. Sie ist ein geschlossener, druckbarer Körper. Bei `--split` wird jede Ebene ein eigener geschlossener Körper, der auf dem Gelände aufliegt.
 
 ## Grenzen
 
